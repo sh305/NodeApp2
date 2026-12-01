@@ -142,6 +142,7 @@ export default function VoiceRoomScreen({ route, navigation, currentUser }) {
   const [giftBanner, setGiftBanner] = useState(null);
   const [centerGiftAnim, setCenterGiftAnim] = useState(null);
   const [activeSvgaAnim, setActiveSvgaAnim] = useState(null);
+  const playedGiftAnimIdsRef = useRef(new Set());
   const [giftingUserId, setGiftingUserId] = useState(null);
   const [treasureBoxVisible, setTreasureBoxVisible] = useState(false);
   const [roomGoldContributed, setRoomGoldContributed] = useState(0);
@@ -557,6 +558,36 @@ export default function VoiceRoomScreen({ route, navigation, currentUser }) {
     }
   };
 
+  const playGiftAnimation = (giftData) => {
+    if (!giftData) return;
+    if (giftData.clientAnimId) {
+      if (playedGiftAnimIdsRef.current.has(giftData.clientAnimId)) return;
+      playedGiftAnimIdsRef.current.add(giftData.clientAnimId);
+      if (playedGiftAnimIdsRef.current.size > 50) {
+        const firstKey = playedGiftAnimIdsRef.current.values().next().value;
+        playedGiftAnimIdsRef.current.delete(firstKey);
+      }
+    }
+
+    setGiftBanner(giftData);
+    const animUrl = giftData.animationUrl || '';
+    if (animUrl && animUrl.toLowerCase().includes('.svga')) {
+      setActiveSvgaAnim({
+        url: animUrl,
+        key: giftData.clientAnimId || `${animUrl}_${Date.now()}`,
+        giftData,
+      });
+    } else {
+      setCenterGiftAnim(giftData);
+      setTimeout(() => setCenterGiftAnim(null), 3800);
+    }
+    if (giftData.receiverId) {
+      setGiftingUserId(String(giftData.receiverId));
+      setTimeout(() => setGiftingUserId(null), 4000);
+    }
+    setTimeout(() => setGiftBanner(null), 4500);
+  };
+
   useEffect(() => {
     fetchRoomDetails();
 
@@ -603,13 +634,17 @@ export default function VoiceRoomScreen({ route, navigation, currentUser }) {
       .catch(() => {});
 
     const socket = io(BASE_URL, {
-      transports: ['websocket'],
+      transports: ['websocket', 'polling'],
     });
     socketRef.current = socket;
 
-    socket.emit('join_room', {
+    const joinRoomPayload = {
       roomId,
       userId: currentUser?._id,
+    };
+    socket.emit('join_room', joinRoomPayload);
+    socket.on('connect', () => {
+      socket.emit('join_room', joinRoomPayload);
     });
 
     socket.on('error_message', ({ message }) => {
@@ -746,18 +781,7 @@ export default function VoiceRoomScreen({ route, navigation, currentUser }) {
     });
 
     socket.on('gift_received_animation', (giftData) => {
-      setGiftBanner(giftData);
-      if (giftData?.animationUrl && giftData.animationUrl.includes('.svga')) {
-        setActiveSvgaAnim(giftData.animationUrl);
-      } else {
-        setCenterGiftAnim(giftData);
-        setTimeout(() => setCenterGiftAnim(null), 3800);
-      }
-      if (giftData?.receiverId) {
-        setGiftingUserId(String(giftData.receiverId));
-        setTimeout(() => setGiftingUserId(null), 4000);
-      }
-      setTimeout(() => setGiftBanner(null), 4500);
+      playGiftAnimation(giftData);
       fetchRoomDetails();
     });
 
@@ -1622,34 +1646,44 @@ export default function VoiceRoomScreen({ route, navigation, currentUser }) {
           res.data.remainingCoins ?? res.data.data?.remainingCoins ?? res.data.data?.senderCoins;
         if (currentUser && newRemaining !== undefined) {
           currentUser.coins = newRemaining;
+          AsyncStorage.setItem('@user_info', JSON.stringify(currentUser)).catch(() => {});
         }
 
         const receiverDisplayName = isAll
           ? t('Everyone')
           : (targetReceiver?.name || 'Room');
 
+        const serverGift = res.data?.data?.gift;
+        const clientAnimId = `gift_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+        const giftDataPayload = {
+          clientAnimId,
+          senderName: currentUser?.name || 'User',
+          senderAvatar: currentUser?.avatar || null,
+          receiverName: receiverDisplayName,
+          receiverId: targetReceiver?._id || null,
+          receiverAvatar: targetReceiver?.avatar || null,
+          giftName: gift.name,
+          giftIcon: serverGift?.iconUrl || gift.iconUrl,
+          animationUrl: serverGift?.animationUrl || gift.animationUrl || '',
+          quantity,
+          isCombo: quantity > 1,
+          coins: spentCoins,
+          badge: gift.badge || '',
+          category: gift.category || 'hot',
+        };
+
+        // Trigger locally immediately so sender always sees SVGA/banner even if socket lags
+        playGiftAnimation(giftDataPayload);
+
         socketRef.current?.emit('broadcast_gift', {
           roomId,
-          giftData: {
-            senderName: currentUser?.name || 'User',
-            senderAvatar: currentUser?.avatar || null,
-            receiverName: receiverDisplayName,
-            receiverId: targetReceiver?._id || null,
-            receiverAvatar: targetReceiver?.avatar || null,
-            giftName: gift.name,
-            giftIcon: gift.iconUrl,
-            animationUrl: gift.animationUrl || '',
-            quantity,
-            isCombo: quantity > 1,
-            coins: spentCoins,
-            badge: gift.badge || '',
-            category: gift.category || 'hot',
-          },
+          giftData: giftDataPayload,
         });
 
         setGiftModalVisible(false);
         const comboTxt = quantity > 1 ? ` x${quantity} Combo` : ` x${quantity}`;
         showToast(t(`${gift.name}${comboTxt} sent to ${receiverDisplayName}!`), 'success');
+        fetchRoomDetails();
       }
     } catch (e) {
       const isInsufficient =
@@ -2581,9 +2615,16 @@ export default function VoiceRoomScreen({ route, navigation, currentUser }) {
 
       {/* ══ FULL-SCREEN 3D SVGA GIFT ANIMATION PLAYER ══ */}
       <SvgaGiftPlayer
-        visible={Boolean(activeSvgaAnim)}
-        svgaUrl={activeSvgaAnim}
+        visible={Boolean(activeSvgaAnim?.url)}
+        svgaUrl={activeSvgaAnim?.url || ''}
+        playKey={activeSvgaAnim?.key || ''}
         onFinish={() => setActiveSvgaAnim(null)}
+        onError={() => {
+          if (activeSvgaAnim?.giftData) {
+            setCenterGiftAnim(activeSvgaAnim.giftData);
+            setTimeout(() => setCenterGiftAnim(null), 3800);
+          }
+        }}
       />
 
       {/* Kick Modal */}
