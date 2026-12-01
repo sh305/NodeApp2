@@ -13,10 +13,13 @@ import {
 } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import Svg, { Path, Circle, Rect } from 'react-native-svg';
 import api, { BASE_URL } from '../api/client';
 import { useLanguage } from '../context/LanguageContext';
 import { useToast } from './Toast';
+
+const GOLD_COIN_IMG = require('../../assets/icons/gold_coin.png');
 
 const resolveMediaUrl = (url) => {
   if (!url) return '';
@@ -57,14 +60,14 @@ export default function GiftBottomSheet({
   const [recipientPopoverVisible, setRecipientPopoverVisible] = useState(false);
   const [comboPopoverVisible, setComboPopoverVisible] = useState(false);
   const [activePage, setActivePage] = useState(0);
+  const [liveCoins, setLiveCoins] = useState(currentUser?.coins ?? 0);
+  const [liveDiamonds, setLiveDiamonds] = useState(currentUser?.diamonds ?? 0);
   const giftScrollRef = useRef(null);
 
-  // Sync recipient when targetUser changes
   useEffect(() => {
-    if (targetUser) {
-      setSelectedRecipient(targetUser);
-    }
-  }, [targetUser]);
+    setLiveCoins(currentUser?.coins ?? 0);
+    setLiveDiamonds(currentUser?.diamonds ?? 0);
+  }, [currentUser?.coins, currentUser?.diamonds, visible]);
 
   const combinedMembers = useMemo(() => {
     const list = [];
@@ -83,15 +86,52 @@ export default function GiftBottomSheet({
         }
       }
     });
+    if (currentUser && (currentUser._id || currentUser.id || currentUser.name)) {
+      const cId = String(currentUser._id || currentUser.id || currentUser.name);
+      if (cId && !seen.has(cId)) {
+        seen.add(cId);
+        list.push(currentUser);
+      }
+    }
     return list.length > 0 ? list : [{ name: 'Room Member', avatar: 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=150' }];
-  }, [targetUser, roomMembers]);
+  }, [targetUser, roomMembers, currentUser]);
 
-  // Fetch gifts from API
+  // Sync recipient when targetUser or combinedMembers changes
+  useEffect(() => {
+    if (targetUser) {
+      setSelectedRecipient(targetUser);
+    } else if (!selectedRecipient && combinedMembers.length > 0) {
+      setSelectedRecipient(combinedMembers[0]);
+    }
+  }, [targetUser, combinedMembers]);
+
+  // Fetch gifts & latest user wallet balance from API
   useEffect(() => {
     if (visible) {
       fetchGifts();
+      fetchLatestBalance();
     }
   }, [visible]);
+
+  const fetchLatestBalance = async () => {
+    try {
+      const res = await api.get('/auth/me');
+      const freshUser = res.data?.user;
+      if (res.data?.success && freshUser) {
+        const nextCoins = freshUser.coins ?? 0;
+        const nextDiamonds = freshUser.diamonds ?? 0;
+        setLiveCoins(nextCoins);
+        setLiveDiamonds(nextDiamonds);
+        if (currentUser) {
+          currentUser.coins = nextCoins;
+          currentUser.diamonds = nextDiamonds;
+        }
+        await AsyncStorage.setItem('@user_info', JSON.stringify(freshUser));
+      }
+    } catch (e) {
+      // Keep existing balance silently on transient network error
+    }
+  };
 
   const fetchGifts = async () => {
     try {
@@ -159,7 +199,7 @@ export default function GiftBottomSheet({
     if (!selectedGift) return;
 
     // Check user coins balance
-    const userCoins = currentUser?.coins || 0;
+    const userCoins = liveCoins ?? currentUser?.coins ?? 0;
     if (userCoins < totalCost) {
       showToast(t('Insufficient coins. Please recharge your wallet.'), 'error');
       if (navigation?.navigate) {
@@ -190,11 +230,11 @@ export default function GiftBottomSheet({
 
   const handleOpenProfileCard = () => {
     if (onOpenProfile) {
-      onOpenProfile(selectedRecipient || targetUser);
+      onOpenProfile(selectedRecipient || targetUser || combinedMembers[0]);
     }
   };
 
-  const currentDisplayRecipient = selectedRecipient || targetUser || {
+  const currentDisplayRecipient = selectedRecipient || targetUser || combinedMembers[0] || {
     name: 'Room',
     avatar: 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=150',
   };
@@ -217,7 +257,7 @@ export default function GiftBottomSheet({
           activeOpacity={1}
           onPress={() => setRecipientPopoverVisible(false)}
         >
-          {/* ══ 1. TOP CURRENCY & PROFILE BAR (Matching Screenshot 1) ══ */}
+          {/* ══ 1. TOP CURRENCY & PROFILE BAR (Gold Coins & Diamonds) ══ */}
           <View style={styles.topCurrencyRow}>
             {/* Currencies Left */}
             <TouchableOpacity
@@ -228,27 +268,17 @@ export default function GiftBottomSheet({
               {/* Gold Coins */}
               <View style={styles.singleCurrencyItem}>
                 <Image
-                  source={{ uri: 'https://cdn-icons-png.flaticon.com/512/1828/1828884.png' }}
+                  source={GOLD_COIN_IMG}
                   style={styles.goldCoinIcon}
+                  resizeMode="contain"
                 />
-                <Text style={styles.currencyValText}>{currentUser?.coins || 0}</Text>
+                <Text style={styles.currencyValText}>{(liveCoins || 0).toLocaleString()}</Text>
               </View>
 
-              {/* Diamonds (Blue Crystal) */}
-              <View style={styles.singleCurrencyItem}>
-                <Image
-                  source={{ uri: 'https://cdn-icons-png.flaticon.com/512/2856/2856860.png' }}
-                  style={styles.diamondIcon}
-                />
-                <Text style={styles.currencyValText}>{currentUser?.diamonds || 0}</Text>
-              </View>
-
-              {/* Green Game Coins with Arrow */}
-              <View style={styles.singleCurrencyItem}>
-                <View style={styles.greenCoinCircle}>
-                  <Text style={styles.greenCoinText}>🪙</Text>
-                </View>
-                <Text style={styles.greenValText}>{currentUser?.gameCoins || 0}</Text>
+              {/* Diamonds */}
+              <View style={[styles.singleCurrencyItem, { marginRight: 2 }]}>
+                <Text style={styles.diamondEmoji}>💎</Text>
+                <Text style={styles.currencyValText}>{(liveDiamonds || 0).toLocaleString()}</Text>
                 <Text style={styles.chevronRight}>›</Text>
               </View>
             </TouchableOpacity>
@@ -603,13 +633,12 @@ const styles = StyleSheet.create({
     marginRight: 10,
   },
   goldCoinIcon: {
-    width: 17,
-    height: 17,
-    marginRight: 4,
+    width: 18,
+    height: 18,
+    marginRight: 5,
   },
-  diamondIcon: {
-    width: 17,
-    height: 17,
+  diamondEmoji: {
+    fontSize: 15,
     marginRight: 4,
   },
   greenCoinCircle: {

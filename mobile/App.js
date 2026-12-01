@@ -65,6 +65,7 @@ import AboutUsScreen from './src/screens/AboutUsScreen';
 import IntellectualPropertyScreen from './src/screens/IntellectualPropertyScreen';
 import { LanguageProvider } from './src/context/LanguageContext';
 import { ToastProvider } from './src/context/ToastContext';
+import api from './src/api/client';
 
 const Stack = createNativeStackNavigator();
 
@@ -81,6 +82,17 @@ export default function App() {
       const storedUser = await AsyncStorage.getItem('@user_info');
       if (storedUser) {
         setCurrentUser(JSON.parse(storedUser));
+      }
+      const token = await AsyncStorage.getItem('@auth_token');
+      if (token) {
+        api.get('/auth/me')
+          .then(async (res) => {
+            if (res.data?.success && res.data?.user) {
+              setCurrentUser(res.data.user);
+              await AsyncStorage.setItem('@user_info', JSON.stringify(res.data.user));
+            }
+          })
+          .catch(() => {});
       }
     } catch (e) {
       console.error('Error loading stored user:', e);
